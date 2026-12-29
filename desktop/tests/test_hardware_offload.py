@@ -15,6 +15,12 @@ from core.config import settings
 from engine.hardware import Hardware
 
 
+@pytest.fixture(autouse=True)
+def isolate_cuda_tests(monkeypatch):
+    """Keep these CUDA tests independent of the installed Vulkan wheel."""
+    monkeypatch.setattr("engine.hardware.can_use_vulkan", lambda: False)
+
+
 @pytest.fixture
 def engine_state(monkeypatch, tmp_path):
     """Resets llama_engine._STATE and points current_model_path at a small
@@ -316,7 +322,7 @@ def test_load_sync_auto_threads_uses_hardware_estimate(engine_state, fake_llama,
 def test_hardware_status_unknown_before_first_load(engine_state):
     status = engine_state.hardware_status(Hardware(ram_gb=16.0, vram_gb=6.0, has_nvidia=True))
     assert set(status) == {
-        "vram_gb", "ram_gb", "has_nvidia", "offload", "offload_layers", "backend_wheel",
+        "vram_gb", "ram_gb", "has_nvidia", "has_amd", "offload", "offload_layers", "backend_wheel",
     }
     assert status["offload"] == "unknown"
     assert status["vram_gb"] == 6.0
@@ -344,11 +350,16 @@ def test_backend_wheel_variants(monkeypatch):
     fake = types.ModuleType("llama_cpp")
 
     monkeypatch.setitem(sys.modules, "llama_cpp", fake)
+    monkeypatch.setattr("engine.hardware.vulkan_marker_exists", lambda: False)
     monkeypatch.setattr("engine.hardware.cuda_marker_exists", lambda: True)
     assert le._backend_wheel() == "cuda"
 
     monkeypatch.setattr("engine.hardware.cuda_marker_exists", lambda: False)
+    monkeypatch.setattr("engine.hardware.vulkan_marker_exists", lambda: False)
     assert le._backend_wheel() == "cpu"
+
+    monkeypatch.setattr("engine.hardware.vulkan_marker_exists", lambda: True)
+    assert le._backend_wheel() == "vulkan"
 
     monkeypatch.setitem(sys.modules, "llama_cpp", None)
     monkeypatch.setattr("engine.hardware.cuda_marker_exists", lambda: True)
@@ -382,4 +393,4 @@ def test_model_status_endpoint_exposes_hardware_fields():
                 "loaded", "load_error", "warning"):
         assert key in data
     assert hw["offload"] in ("full", "partial", "cpu", "unknown")
-    assert hw["backend_wheel"] in ("cuda", "cpu", "none")
+    assert hw["backend_wheel"] in ("cuda", "vulkan", "cpu", "none")

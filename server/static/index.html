@@ -883,7 +883,8 @@ function renderHardwareStatusLine(hwd) {
   const parts = [];
   const offload = hwd && hwd.offload;
   if (offload === 'full') {
-    parts.push('GPU: all layers offloaded (CUDA)');
+    const backend = hwd.backend_wheel === 'vulkan' ? 'Vulkan' : 'CUDA';
+    parts.push('GPU: all layers offloaded (' + backend + ')');
   } else if (offload === 'partial') {
     const n = Number(hwd.offload_layers !== undefined ? hwd.offload_layers : hwd.layers_offloaded);
     parts.push('GPU: partial offload' + (Number.isFinite(n) && n > 0 ? ' (' + n + ' of layers)' : ''));
@@ -892,6 +893,9 @@ function renderHardwareStatusLine(hwd) {
   }
   if (hwd && hwd.backend_wheel === 'cpu' && hwd.has_nvidia) {
     parts.push('GPU detected but CUDA engine not installed — re-run setup to enable GPU acceleration.');
+  }
+  if (hwd && hwd.backend_wheel === 'cpu' && hwd.has_amd && !hwd.has_nvidia) {
+    parts.push('AMD GPU detected but Vulkan engine not installed - re-run setup to try GPU acceleration.');
   }
   if (!parts.length) {
     el.style.display = 'none';

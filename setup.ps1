@@ -53,7 +53,52 @@ if ($LASTEXITCODE -ne 0) {
     Write-Host "  [ok] Dependencies present"
 }
 
-# 4. llama-cpp-python: prebuilt CUDA wheel if GPU, else prebuilt CPU wheel
+# 4. llama-cpp-python: Vulkan on AMD, CUDA on NVIDIA, otherwise CPU
+#    Keep one llama-cpp-python build in the environment at a time.
+$vulkanMarker = Join-Path $PSScriptRoot ".llama-vulkan-ok"
+$amdGpu = $false
+$nvidiaGpu = $false
+try {
+    $adapters = @(Get-CimInstance Win32_VideoController -ErrorAction Stop | Select-Object -ExpandProperty Name)
+    $amdGpu = [bool]($adapters -match "AMD|Radeon|Advanced Micro Devices")
+    $nvidiaGpu = [bool]($adapters -match "NVIDIA")
+} catch {}
+if ($nvidiaGpu -and (Test-Path $vulkanMarker)) {
+    Write-Host "  [..] NVIDIA adapter detected - switching back to the CUDA installation path..."
+    Invoke-Native { & $venvPy -m pip uninstall --disable-pip-version-check --yes llama_cpp_python 2>$null } | Out-Null
+    Remove-Item $vulkanMarker -ErrorAction SilentlyContinue
+    Remove-Item (Join-Path $PSScriptRoot ".llama-cuda-ok") -ErrorAction SilentlyContinue
+}
+if ($amdGpu -and -not $nvidiaGpu) {
+    Invoke-Native { & $venvPy -c "import llama_cpp" 2>$null } | Out-Null
+    if (-not (Test-Path $vulkanMarker) -or $LASTEXITCODE -ne 0) {
+        Write-Host "  [..] AMD GPU detected - trying the Vulkan wheel..."
+        # Select the wheel from the Vulkan index only. Install its dependencies
+        # from PyPI afterwards, without replacing the selected wheel.
+        Invoke-Native { & $venvPy -m pip install --disable-pip-version-check --only-binary :all: --no-deps --force-reinstall --index-url https://abetlen.github.io/llama-cpp-python/whl/vulkan llama-cpp-python }
+        $wheelOk = $LASTEXITCODE -eq 0
+        if ($wheelOk) {
+            Invoke-Native { & $venvPy -m pip install --disable-pip-version-check llama-cpp-python }
+            $wheelOk = $LASTEXITCODE -eq 0
+        }
+        if ($wheelOk) {
+            Invoke-Native { & $venvPy -c "from llama_cpp import llama_backend_init, llama_supports_gpu_offload; llama_backend_init(); assert llama_supports_gpu_offload()" 2>$null } | Out-Null
+            $wheelOk = $LASTEXITCODE -eq 0
+        }
+        if ($wheelOk) {
+            New-Item -ItemType File -Path $vulkanMarker -Force | Out-Null
+            Remove-Item (Join-Path $PSScriptRoot ".llama-cuda-ok") -ErrorAction SilentlyContinue
+            Write-Host "  [ok] Vulkan engine installed"
+        } else {
+            Remove-Item $vulkanMarker -ErrorAction SilentlyContinue
+            Remove-Item (Join-Path $PSScriptRoot ".llama-cuda-ok") -ErrorAction SilentlyContinue
+            Write-Host "       Vulkan unavailable - falling back to the CPU engine..."
+            Invoke-Native { & $venvPy -m pip uninstall --disable-pip-version-check --yes llama_cpp_python 2>$null } | Out-Null
+        }
+    }
+}
+
+#    prebuilt CUDA wheel if GPU, else prebuilt CPU wheel
 #    (never builds from source - that needs MSVC/CMake which we can't assume)
 $marker = Join-Path $PSScriptRoot ".llama-cuda-ok"
 $haveLlama = Invoke-Native { & $venvPy -c "import llama_cpp" 2>$null }
@@ -133,7 +178,10 @@ if ($LASTEXITCODE -ne 0) {
     }
 } else {
     Write-Host "  [ok] AI engine present"
-    if (-not (Test-Path $marker)) { New-Item -ItemType File -Path $marker -Force | Out-Null }
+    if ($nvidiaGpu -and -not (Test-Path $marker)) {
+        Invoke-Native { & $venvPy -c "from llama_cpp import llama_backend_init, llama_supports_gpu_offload; llama_backend_init(); assert llama_supports_gpu_offload()" 2>$null } | Out-Null
+        if ($LASTEXITCODE -eq 0) { New-Item -ItemType File -Path $marker -Force | Out-Null }
+    }
 }
 
 # 5. offline self-test (fast, no model download)

@@ -44,6 +44,31 @@ else
 fi
 
 # 4. llama-cpp-python
+VULKAN_MARKER="$PWD/.llama-vulkan-ok"
+if [ -f "$VULKAN_MARKER" ] && command -v nvidia-smi >/dev/null 2>&1 && nvidia-smi -L >/dev/null 2>&1; then
+    echo "  [..] NVIDIA adapter detected - switching back to the CUDA installation path..."
+    "$VPY" -m pip uninstall --disable-pip-version-check --yes llama_cpp_python || true
+    rm -f "$VULKAN_MARKER" "$PWD/.llama-cuda-ok"
+fi
+if "$VPY" -c 'from engine.hardware import has_amd_gpu; raise SystemExit(not has_amd_gpu())' \
+    && ! { command -v nvidia-smi >/dev/null 2>&1 && nvidia-smi -L >/dev/null 2>&1; }; then
+    if [ ! -f "$VULKAN_MARKER" ] || ! "$VPY" -c 'import llama_cpp' >/dev/null 2>&1; then
+        echo "  [..] AMD GPU detected - trying the Vulkan wheel..."
+        if "$VPY" -m pip install --disable-pip-version-check --only-binary :all: --no-deps \
+            --force-reinstall --index-url https://abetlen.github.io/llama-cpp-python/whl/vulkan llama-cpp-python \
+            && "$VPY" -m pip install --disable-pip-version-check llama-cpp-python \
+            && "$VPY" -c 'from llama_cpp import llama_backend_init, llama_supports_gpu_offload; llama_backend_init(); assert llama_supports_gpu_offload()'; then
+            touch "$VULKAN_MARKER"
+            rm -f "$PWD/.llama-cuda-ok"
+            echo "  [ok] Vulkan engine installed"
+        else
+            rm -f "$VULKAN_MARKER" "$PWD/.llama-cuda-ok"
+            "$VPY" -m pip uninstall --disable-pip-version-check --yes llama_cpp_python || true
+            echo "       Vulkan unavailable - falling back to the CPU engine..."
+        fi
+    fi
+fi
+
 #    Prebuilt wheels only, from the llama.cpp wheel indexes (PyPI has no
 #    wheels for this package - just the sdist). macOS on Apple Silicon and
 #    Linux get wheels from the CPU index; NVIDIA machines try CUDA first.
@@ -88,7 +113,10 @@ if ! "$VPY" -c "import llama_cpp" >/dev/null 2>&1; then
     fi
 else
     echo "  [ok] AI engine present"
-    [ -f "$MARKER" ] || touch "$MARKER"
+    if command -v nvidia-smi >/dev/null 2>&1 && nvidia-smi -L >/dev/null 2>&1 \
+        && "$VPY" -c 'from llama_cpp import llama_backend_init, llama_supports_gpu_offload; llama_backend_init(); assert llama_supports_gpu_offload()' >/dev/null 2>&1; then
+        [ -f "$MARKER" ] || touch "$MARKER"
+    fi
 fi
 
 # 5. offline self-test

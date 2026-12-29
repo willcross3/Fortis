@@ -75,7 +75,7 @@ def test_hardware_status_line_present(index_html):
     assert "renderHardwareStatusLine" in script
     assert re.search(r"function renderHardwareStatusLine\(", script), \
         "renderHardwareStatusLine must stay a top-level function"
-    assert "GPU: all layers offloaded (CUDA)" in script
+    assert "GPU: all layers offloaded (" in script
     assert "Running on CPU" in script
     assert "re-run setup to enable GPU acceleration" in script
 

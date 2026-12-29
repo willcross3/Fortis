@@ -83,7 +83,9 @@ def _backend_wheel() -> str:
     except Exception:
         return "none"
     try:
-        from engine.hardware import cuda_marker_exists
+        from engine.hardware import cuda_marker_exists, vulkan_marker_exists
+        if vulkan_marker_exists():
+            return "vulkan"
         return "cuda" if cuda_marker_exists() else "cpu"
     except Exception:
         return "cpu"
@@ -112,6 +114,7 @@ def hardware_status(hw: Optional["Hardware"] = None) -> Dict[str, object]:
         "vram_gb": round(getattr(hw, "vram_gb", 0.0), 1),
         "ram_gb": round(getattr(hw, "ram_gb", 0.0), 1),
         "has_nvidia": bool(getattr(hw, "has_nvidia", False)),
+        "has_amd": bool(getattr(hw, "has_amd", False)),
         "offload": offload,
         "offload_layers": level,
         "backend_wheel": _backend_wheel(),
@@ -128,12 +131,17 @@ def _auto_gpu_layers(path: Optional[str] = None) -> int:
     max(1, int(999 * free_vram / (model_gb + kv_gb))) clamped to 95% is used
     (llama.cpp scales its numeric layer parameter against the true layer
     count, so a fraction of 999 offloads roughly that fraction of layers).
-    Without CUDA this is always 0.
+    Vulkan tries full offload and reduces layers on allocation failure.
+    Without a GPU backend this is always 0.
     """
     try:
         if settings.n_gpu_layers >= 0:
             return settings.n_gpu_layers
-        from engine.hardware import can_use_cuda, free_vram_gb
+        from engine.hardware import can_use_cuda, can_use_vulkan, free_vram_gb
+        # Vulkan does not expose free VRAM through nvidia-smi. Try full
+        # offload and use the load-time fallback ladder if allocation fails.
+        if can_use_vulkan():
+            return 999
         if not can_use_cuda():
             return 0
         if path is None:
@@ -207,7 +215,14 @@ def _load_sync() -> None:
             first = settings.n_gpu_layers
             if first == -1:
                 first = _auto_gpu_layers(path)
-        attempts = [first] + _oom_ladder(first)
+        from engine.hardware import can_use_vulkan
+        vulkan = can_use_vulkan()
+        if vulkan and first > 0:
+            # n_gpu_layers is a count. These steps actually reduce offload
+            # for typical models when the full Vulkan allocation fails.
+            attempts = [first] + [n for n in (32, 16, 8, 0) if n < first]
+        else:
+            attempts = [first] + _oom_ladder(first)
 
         llm = None
         last_error: Optional[Exception] = None
@@ -235,7 +250,13 @@ def _load_sync() -> None:
             except Exception as e:
                 last_error = e
                 llm = None
-                if n_gpu <= 0 or not _is_cuda_oom_error(e):
+                vulkan_load_failure = vulkan and any(
+                    s in str(e).lower() for s in (
+                        "vulkan", "vk_error", "failed to load model",
+                        "failed to create llama_context", "failed to create llama context",
+                    )
+                )
+                if n_gpu <= 0 or not (_is_cuda_oom_error(e) or vulkan_load_failure):
                     raise
         if llm is None:
             if last_error is not None:

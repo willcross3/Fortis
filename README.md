@@ -28,6 +28,16 @@ Then in the app: **⚙ Model** → pick a tier (a suggestion is pre-marked for
 your hardware; the ~3.4 GB download happens once) → **+ New engagement** →
 attach a document (📎) → chat.
 
+### AMD / Vulkan
+
+Install a current AMD graphics driver with Vulkan support, then run the normal setup script. On Windows use `powershell -ExecutionPolicy Bypass -File setup.ps1`. On Linux use `bash setup.sh` with a working Vulkan driver.
+
+When an AMD adapter is detected and NVIDIA is not detected, setup tries the llama-cpp-python Vulkan wheel. It falls back to the existing CPU installation path if a compatible wheel or GPU offload is unavailable. NVIDIA systems continue to use the CUDA path. Prebuilt wheels do not require the Vulkan SDK.
+
+The model status line shows the selected backend and requested offload level after loading. Vulkan offload starts with all layers and retries with fewer layers if loading fails with a GPU allocation error. Set `FORTIS_N_GPU_LAYERS=0` to force CPU inference, or set a positive layer count to override automatic selection. Embeddings and reranking retain their existing device selection and can run on CPU on AMD systems.
+
+If setup cannot find a wheel for your Python version, try Python 3.12 in a fresh virtual environment. To build manually, install the Vulkan SDK and a C++ build toolchain, then follow the [llama-cpp-python Vulkan build instructions](https://llama-cpp-python.readthedocs.io/en/latest/#vulkan). The automatic setup uses `.llama-vulkan-ok` to record its installation. Remove that marker if you manually replace the wheel, then rerun setup to restore automatic detection.
+
 ## Model tiers (Qwen3.5, llama.cpp GGUF, auto-suggested by hardware)
 
 | Tier | Size | Runs on |

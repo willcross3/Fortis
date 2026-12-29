@@ -3,15 +3,18 @@ Hardware detection for model tier selection.
 
 Detects, best-effort and without hard dependencies:
 - NVIDIA VRAM, total and free (pynvml if available, else nvidia-smi CLI)
+- AMD VRAM when reported by the Windows driver registry or Linux sysfs
 - system RAM
 - logical core count (hyperthreading-adjusted estimate for worker threads)
 - CUDA availability for llama.cpp (presence of an NVIDIA driver is treated
   as the proxy; whether the installed wheel actually has CUDA is checked by
   the setup script at install time and recorded to a marker file)
+- Vulkan installation recorded by setup
 """
 import ctypes
 import os
 import platform
+import glob
 import shutil
 import subprocess
 from dataclasses import dataclass
@@ -21,8 +24,70 @@ from typing import Dict
 @dataclass
 class Hardware:
     ram_gb: float
-    vram_gb: float          # 0.0 if no dedicated NVIDIA GPU detected
+    vram_gb: float          # 0.0 when dedicated VRAM cannot be measured
     has_nvidia: bool
+    has_amd: bool = False
+
+
+def vulkan_marker_exists() -> bool:
+    """True when setup installed the Vulkan llama-cpp wheel."""
+    return os.path.exists(os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__))), ".llama-vulkan-ok"))
+
+
+def _amd_devices() -> list[float]:
+    """Dedicated AMD VRAM in GiB, or 0 for a detected device of unknown size."""
+    sizes = []
+    if platform.system() == "Windows":
+        try:
+            import winreg
+            path = r"SYSTEM\CurrentControlSet\Control\Class\{4d36e968-e325-11ce-bfc1-08002be10318}"
+            with winreg.OpenKey(winreg.HKEY_LOCAL_MACHINE, path) as root:
+                for i in range(winreg.QueryInfoKey(root)[0]):
+                    try:
+                        with winreg.OpenKey(root, winreg.EnumKey(root, i)) as key:
+                            desc = str(winreg.QueryValueEx(key, "DriverDesc")[0]).lower()
+                            if not any(name in desc for name in ("radeon", "advanced micro devices", "amd")):
+                                continue
+                            try:
+                                size = winreg.QueryValueEx(key, "HardwareInformation.qwMemorySize")[0]
+                                if isinstance(size, bytes):
+                                    size = int.from_bytes(size, "little")
+                                sizes.append(max(0, int(size)) / (1024 ** 3))
+                            except (OSError, ValueError, TypeError):
+                                sizes.append(0.0)
+                    except OSError:
+                        continue
+        except (ImportError, OSError):
+            pass
+    elif platform.system() == "Linux":
+        for device in glob.glob("/sys/class/drm/card[0-9]*/device"):
+            try:
+                with open(os.path.join(device, "vendor")) as f:
+                    if f.read().strip().lower() != "0x1002":
+                        continue
+                try:
+                    with open(os.path.join(device, "mem_info_vram_total")) as f:
+                        sizes.append(int(f.read().strip()) / (1024 ** 3))
+                except (OSError, ValueError):
+                    sizes.append(0.0)
+            except OSError:
+                continue
+    return sizes
+
+
+def has_amd_gpu() -> bool:
+    return bool(_amd_devices())
+
+
+def can_use_vulkan() -> bool:
+    """Check the setup-verified Vulkan installation is still importable."""
+    if not vulkan_marker_exists():
+        return False
+    try:
+        import llama_cpp
+        return True
+    except (ImportError, OSError, RuntimeError):
+        return False
 
 
 def cuda_marker_exists() -> bool:
@@ -142,7 +207,10 @@ def _has_nvidia() -> bool:
 
 
 def detect() -> Hardware:
-    return Hardware(ram_gb=_ram_gb(), vram_gb=_vram_gb(), has_nvidia=_has_nvidia())
+    nvidia = _vram_gb()
+    amd = _amd_devices()
+    return Hardware(ram_gb=_ram_gb(), vram_gb=nvidia or (max(amd) if amd else 0.0),
+                    has_nvidia=nvidia > 0, has_amd=bool(amd))
 
 
 def suggest_tiers(hw: Hardware) -> Dict[str, str]:
